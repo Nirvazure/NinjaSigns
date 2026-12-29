@@ -39,6 +39,8 @@ yarn build
 
 ## 识别与素材
 
-模型固定来自 [NARUTO-HandSignDetection](https://github.com/Kazuhito00/NARUTO-HandSignDetection)，来源 commit、MIT 许可和 SHA-256 写在 `public/models/provenance.json`。十二张手势示范图是仓库 README 中的真实标注样例，用于教学和模型烟测；它们不是独立评估集。真实摄像头的逐印、逐招式准确性仍需要在目标设备、光照和玩家手势上人工记录。
+模型固定来自 [NARUTO-HandSignDetection](https://github.com/Kazuhito00/NARUTO-HandSignDetection)，来源 commit、MIT 许可和 SHA-256 写在 `public/models/provenance.json`。十二张手势示范图是仓库 README 中的真实标注样例，用于教学和模型烟测；它们不是独立评估集。
+
+从修炼场进入「识别校准」（`/calibration`），可在本机完成十二印和三套完整忍术的摄像头测试，导出匿名统计。打开「汇总多份报告」（`/calibration-report`）可合并多位玩家和不同设备的结果。真人样本需实地采集，详见[结印识别实测](docs/calibration.md)。
 
 双人对战的房间码、施术事件同步、血量、冷却、胜负和断线处理记录在 `TODO.md`，本期入口只展示筹备状态。
