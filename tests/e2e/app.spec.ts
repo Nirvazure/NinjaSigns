@@ -176,6 +176,29 @@ test('reference video replay traverses the real model and casts all three jutsu'
   await expect(page.locator('.mastery-badge').filter({ hasText: '已掌握' })).toHaveCount(3)
 })
 
+test('backgrounding the tab clears an in-progress sequence before resuming', async ({ page }) => {
+  await replayCamera(page)
+  await page.goto('/?jutsu=chidori')
+  await page.getByRole('button', { name: '开启摄像头', exact: true }).click()
+  await expect(page.locator('.stage-status')).toContainText('识别中', {
+    timeout: cameraReadyTimeout,
+  })
+  const progress = page.locator('.sequence-section .section-title>span')
+  await setReplaySeal(page, 'ox')
+  await expect(progress).toHaveText('1 / 3')
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Reflect.deleteProperty(document, 'hidden')
+  })
+  await expect(page.locator('.stage-status')).toContainText('已暂停')
+  await expect(progress).toHaveText('0 / 3')
+  await setReplaySeal(page, 'hare')
+  await page.locator('.camera-toolbar').getByRole('button', { name: '继续修炼' }).click()
+  await expect(page.locator('.recognition-strip')).toContainText('当前为卯印')
+  await expect(progress).toHaveText('0 / 3')
+})
+
 test('practice offers jutsu training without single-seal controls', async ({ page }) => {
   await page.goto('/?jutsu=summoning')
   await expect(page.locator('.jutsu-option.selected')).toHaveAttribute('data-jutsu', 'summoning')

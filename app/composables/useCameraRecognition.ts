@@ -10,7 +10,7 @@ export function useCameraRecognition(
   const fps = ref(0)
   let worker: Worker | null = null
   let stream: MediaStream | null = null
-  let frameId = 0
+  let cancelFrame: (() => void) | null = null
   let generation = 0
   let busy = false
   let lastFrame = 0
@@ -20,7 +20,8 @@ export function useCameraRecognition(
 
   function cleanup() {
     generation++
-    cancelAnimationFrame(frameId)
+    cancelFrame?.()
+    cancelFrame = null
     cancelInit?.()
     cancelInit = null
     if (initTimer) clearTimeout(initTimer)
@@ -41,9 +42,20 @@ export function useCameraRecognition(
     status.value = 'error'
   }
 
+  function scheduleFrame() {
+    const element = video.value
+    if (element && typeof element.requestVideoFrameCallback === 'function') {
+      // A stalled video must not count as repeated observations of the last gesture.
+      const id = element.requestVideoFrameCallback((now, frame) => loop(frame.captureTime ?? now))
+      cancelFrame = () => element.cancelVideoFrameCallback(id)
+    } else {
+      const id = requestAnimationFrame(loop)
+      cancelFrame = () => cancelAnimationFrame(id)
+    }
+  }
   function loop(now: number) {
     if (status.value !== 'live') return
-    frameId = requestAnimationFrame(loop)
+    scheduleFrame()
     if (busy || now - lastFrame < 80 || !video.value || video.value.readyState < 2) return
     busy = true
     lastFrame = now
@@ -68,7 +80,7 @@ export function useCameraRecognition(
     if (status.value === 'paused') {
       status.value = 'live'
       lastResult = 0
-      frameId = requestAnimationFrame(loop)
+      scheduleFrame()
       return
     }
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -137,8 +149,8 @@ export function useCameraRecognition(
       video.value.srcObject = acquired
       await video.value.play()
       if (token !== generation) return
-      status.value = 'live'
-      frameId = requestAnimationFrame(loop)
+      status.value = document.hidden ? 'paused' : 'live'
+      if (status.value === 'live') scheduleFrame()
     } catch (cause) {
       if (token !== generation) return
       const name = cause instanceof Error ? cause.name : ''
@@ -154,7 +166,8 @@ export function useCameraRecognition(
 
   function pause() {
     if (status.value === 'live') {
-      cancelAnimationFrame(frameId)
+      cancelFrame?.()
+      cancelFrame = null
       status.value = 'paused'
       fps.value = 0
     }

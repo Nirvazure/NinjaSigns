@@ -24,7 +24,7 @@ import { mirrorPoint } from '../recognition/yolox'
 import { useCameraRecognition } from '../composables/useCameraRecognition'
 import { useMastery } from '../composables/useMastery'
 import { useCastAudio } from '../composables/useCastAudio'
-import type { JutsuId, SealId, RecognitionResult, Point } from '../domain/types'
+import type { JutsuId, RecognitionResult, Point } from '../domain/types'
 import type { NinjaDefinition } from '../domain/ninjas'
 import CloudStatus from './CloudStatus.vue'
 import CompanionPanel from './CompanionPanel.vue'
@@ -33,9 +33,11 @@ import JutsuAttributes from './JutsuAttributes.vue'
 
 const route = useRoute(),
   router = useRouter()
-const { JUTSUS, NINJAS, getJutsu, getSeal, player } = useCatalog()
-const selectedId = ref<JutsuId>(JUTSUS.value[0]!.id)
-const selected = computed(() => getJutsu(selectedId.value))
+const { JUTSUS, NINJAS, getSeal, player } = useCatalog()
+const selected = computed(
+  () => JUTSUS.value.find((entry) => entry.id === route.query.jutsu) ?? JUTSUS.value[0]!,
+)
+const selectedId = computed(() => selected.value.id)
 const video = ref<HTMLVideoElement | null>(null),
   stage = ref<HTMLDivElement | null>(null)
 const effects = ref<InstanceType<typeof EffectCanvas> | null>(null)
@@ -54,26 +56,27 @@ const rewards = ref<NinjaDefinition[]>([])
 const { muted, prepare, play } = useCastAudio()
 let matcher = new SequenceMatcher(selected.value.sequence)
 const stabilizer = new SealStabilizer()
-let candidate: SealId | null = null,
-  candidateSince = 0,
-  neutralSince: number | null = null
+let acceptFramesFrom = 0
 let timer: ReturnType<typeof setInterval> | null = null
 const nextSeal = computed(() =>
   getSeal(selected.value.sequence[step.value] ?? selected.value.sequence[0]!),
 )
 
+function resetFrames() {
+  // The worker can still return a frame captured before a pause, preview or selection change.
+  acceptFramesFrom = performance.now()
+  stabilizer.reset()
+  recognized.value = null
+  hold.value = 0
+}
 function reset() {
   matcher = new SequenceMatcher(selected.value.sequence)
-  stabilizer.reset()
+  resetFrames()
   effects.value?.clear()
   step.value = 0
   casting.value = false
   previewing.value = false
   waitingRelease.value = false
-  recognized.value = null
-  hold.value = 0
-  candidate = null
-  neutralSince = null
   feedback.value = '等待结印'
   wrong.value = false
   // A completed real cast still deserves its reward if its animation was interrupted.
@@ -114,24 +117,13 @@ function displayedAnchor(result: RecognitionResult): Point {
 }
 
 function onResult(result: RecognitionResult) {
+  const now = result.timestamp
+  if (now < acceptFramesFrom || casting.value) return
   recognized.value = result
-  const now = performance.now()
-  const confident = result.seal && result.confidence >= 0.7 ? result.seal : null
-  if (!confident) {
-    candidate = null
-    hold.value = 0
-    neutralSince ??= now
-  } else {
-    neutralSince = null
-    if (candidate !== confident) {
-      candidate = confident
-      candidateSince = now
-    }
-    hold.value = Math.min(1, (now - candidateSince) / 300)
-  }
-  if (casting.value) return
+  const seal = stabilizer.push(result.seal, result.confidence, now)
+  hold.value = stabilizer.hold
   if (waitingRelease.value) {
-    if (neutralSince !== null && now - neutralSince >= 200) {
+    if (stabilizer.released) {
       waitingRelease.value = false
       matcher.release()
       stabilizer.reset()
@@ -139,7 +131,6 @@ function onResult(result: RecognitionResult) {
     }
     return
   }
-  const seal = stabilizer.push(result.seal, result.confidence, now)
   if (!seal) return
   const response = matcher.push(seal, now)
   step.value = matcher.step
@@ -192,10 +183,7 @@ function begin() {
   prepare()
   void camera.start()
 }
-function pause() {
-  camera.pause()
-  reset()
-}
+const pause = camera.pause
 function stop() {
   camera.stop()
   reset()
@@ -215,16 +203,15 @@ function preview() {
 }
 function finish() {
   casting.value = false
+  resetFrames()
   if (previewing.value) {
     previewing.value = false
     feedback.value = '等待结印'
-    stabilizer.reset()
     return
   }
   matcher.finishCast()
   step.value = 0
   waitingRelease.value = true
-  neutralSince = null
   feedback.value = '施术成功 · 松手后继续'
   revealRewards()
 }
@@ -236,7 +223,7 @@ function fullscreen() {
 }
 
 watch(
-  () => route.query,
+  [() => route.query, JUTSUS],
   () => {
     const jutsu = JUTSUS.value.find((entry) => entry.id === route.query.jutsu)
     if (route.query.seal !== undefined) {
@@ -247,7 +234,6 @@ watch(
       )
       return
     }
-    if (jutsu) selectedId.value = jutsu.id
     reset()
     void nextTick(() => {
       const list = jutsuOptions.value
@@ -262,16 +248,21 @@ watch(
   },
   { immediate: true },
 )
-watch(status, (value) => {
-  if (value === 'error') reset()
-})
+watch(
+  status,
+  (value) => {
+    if (value === 'error' || value === 'paused') reset()
+    if (value === 'live') resetFrames()
+  },
+  { flush: 'sync' },
+)
 onMounted(() => {
   timer = setInterval(() => {
     if (status.value === 'live' && matcher.tick(performance.now())) {
       step.value = 0
       feedback.value = '已重新开始'
       wrong.value = false
-      stabilizer.reset()
+      resetFrames()
     }
   }, 100)
 })

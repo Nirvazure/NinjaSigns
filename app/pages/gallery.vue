@@ -56,6 +56,9 @@ function closePreview() {
   previewJutsu.value = null
   nextTick(() => previewTrigger.value?.focus())
 }
+watch(JUTSUS, () => {
+  if (previewJutsu.value) closePreview()
+})
 function trapDialogFocus(event: { key: string; shiftKey: boolean; preventDefault: () => void }) {
   if (event.key === 'Escape') {
     event.preventDefault()

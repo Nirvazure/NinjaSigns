@@ -1,11 +1,86 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { parseCatalog } from '../../app/domain/catalog'
+import { createCatalogStore } from '../../app/domain/catalog-cache'
 import { JUTSUS, SEALS } from '../../supabase/seed/catalog'
 import { NINJAS } from '../../supabase/seed/ninjas'
 import { clearLegacyStorage, safeReturnPath } from '../../app/domain/auth'
 
 const fixture = () =>
   structuredClone({ seals: [...SEALS], jutsus: [...JUTSUS], ninjas: [...NINJAS] })
+describe('public catalog cache', () => {
+  it('renders validated cache immediately, shares one refresh and only stores public fields', async () => {
+    const old = fixture()
+    const next = fixture()
+    next.jutsus[0]!.name = '新忍术'
+    const storage = { getItem: () => JSON.stringify(old), setItem: vi.fn() }
+    const fetchCatalog = vi.fn(async () => ({ ...next, userId: 'private' }))
+    const store = createCatalogStore(fetchCatalog, () => storage)
+    const refresh = store.loadCatalog()
+    expect(store.catalog.value).toEqual(parseCatalog(old))
+    expect(store.catalogLoading.value).toBe(true)
+    expect(store.loadCatalog()).toBe(refresh)
+    await refresh
+    expect(fetchCatalog).toHaveBeenCalledTimes(1)
+    expect(store.catalog.value).toEqual(parseCatalog(next))
+    expect(storage.setItem).toHaveBeenCalledWith(
+      'naruto-spiritism.catalog.v1',
+      JSON.stringify(parseCatalog(next)),
+    )
+    expect(store.catalogLoading.value).toBe(false)
+  })
+  it('keeps the same catalog through invalid responses, outages and an unchanged retry', async () => {
+    const storage = { getItem: () => JSON.stringify(fixture()), setItem: vi.fn() }
+    const fetchCatalog = vi
+      .fn()
+      .mockRejectedValueOnce(Error('offline'))
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(fixture())
+    const store = createCatalogStore(fetchCatalog, () => storage)
+    const initial = store.catalog.value
+    for (let i = 0; i < 2; i++) {
+      await store.loadCatalog()
+      expect(store.catalogError.value).toBeTruthy()
+      expect(store.catalog.value).toBe(initial)
+    }
+    await store.loadCatalog()
+    expect(store.catalogError.value).toBe('')
+    expect(store.catalog.value).toBe(initial)
+    expect(storage.setItem).not.toHaveBeenCalled()
+  })
+  it.each(['{broken', '{}', null])(
+    'rejects bad cache %s and tolerates failed writes',
+    async (raw) => {
+      const store = createCatalogStore(
+        async () => fixture(),
+        () => ({
+          getItem: () => raw,
+          setItem() {
+            throw Error('quota')
+          },
+        }),
+      )
+      expect(store.catalog.value).toBeNull()
+      await store.loadCatalog()
+      expect(store.catalog.value).toEqual(parseCatalog(fixture()))
+      expect(store.catalogError.value).toBe('')
+    },
+  )
+  it('can retry a cold start with browser storage disabled', async () => {
+    const fetchCatalog = vi
+      .fn()
+      .mockRejectedValueOnce(Error('offline'))
+      .mockResolvedValueOnce(fixture())
+    const store = createCatalogStore(fetchCatalog, () => {
+      throw Error('disabled')
+    })
+    await store.loadCatalog()
+    expect(store.catalog.value).toBeNull()
+    expect(store.catalogError.value).toContain('offline')
+    await store.loadCatalog()
+    expect(store.catalog.value).toEqual(parseCatalog(fixture()))
+    expect(store.catalogError.value).toBe('')
+  })
+})
 describe('cloud catalog boundary', () => {
   it('accepts a database-defined jutsu and keeps repeated sequence steps', () => {
     const data = fixture()

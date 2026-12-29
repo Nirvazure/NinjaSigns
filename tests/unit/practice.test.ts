@@ -3,6 +3,38 @@ import { SealStabilizer, SequenceMatcher } from '../../app/domain/practice'
 import { JUTSUS } from '../../supabase/seed/catalog'
 
 describe('stable seal confirmation', () => {
+  it('restarts the hold and its progress after missing frames', () => {
+    const gate = new SealStabilizer()
+    gate.push('tiger', 0.95, 0)
+    expect(gate.push('tiger', 0.95, 5000)).toBeNull()
+    expect(gate.hold).toBe(0)
+    expect(gate.push('tiger', 0.95, 5150)).toBeNull()
+    expect(gate.hold).toBe(0.5)
+    expect(gate.push('tiger', 0.95, 5300)).toBe('tiger')
+  })
+  it('does not count dropped frames as neutral time or rearm a held seal', () => {
+    const gate = new SealStabilizer()
+    gate.push('tiger', 0.95, 0)
+    expect(gate.push('tiger', 0.95, 300)).toBe('tiger')
+    gate.push(null, 0, 400)
+    gate.push(null, 0, 5000)
+    expect(gate.released).toBe(false)
+    gate.push('tiger', 0.95, 5100)
+    expect(gate.push('tiger', 0.95, 5400)).toBeNull()
+    gate.push(null, 0, 5500)
+    gate.push(null, 0, 5700)
+    expect(gate.released).toBe(true)
+  })
+  it('discards pre-pause evidence and ignores out-of-order samples', () => {
+    const gate = new SealStabilizer()
+    gate.push('tiger', 0.95, 0)
+    gate.push('tiger', 0.95, 250)
+    gate.reset()
+    gate.push('tiger', 0.95, 300)
+    gate.push('tiger', 0.95, 0)
+    expect(gate.push('tiger', 0.95, 400)).toBeNull()
+    expect(gate.push('tiger', 0.95, 600)).toBe('tiger')
+  })
   it('requires a continuous 300ms confident hold', () => {
     const gate = new SealStabilizer()
     gate.push('boar', 0.9, 0)

@@ -1,7 +1,7 @@
 import { defineNuxtPlugin, useSupabaseClient } from '#imports'
-import { reactive, ref, markRaw } from 'vue'
+import { reactive, markRaw, watch } from 'vue'
 import type { User } from '@supabase/supabase-js'
-import { parseCatalog, type Catalog } from '../domain/catalog'
+import { createCatalogStore } from '../domain/catalog-cache'
 import { parseCastResult, parsePlayerState } from '../domain/cloud-state'
 import { clearLegacyStorage } from '../domain/auth'
 import { PlayerSession } from '../domain/player-session'
@@ -13,39 +13,24 @@ export default defineNuxtPlugin({
   setup(nuxtApp) {
     const supabase = useSupabaseClient<Database>()
     const db = supabase.schema('naruto_spiritism')
-    const catalog = ref<Catalog | null>(null)
-    const catalogLoading = ref(false),
-      catalogError = ref('')
+    const { catalog, catalogLoading, catalogError, loadCatalog } = createCatalogStore(
+      async () => {
+        const { data, error } = await db.rpc('get_catalog').abortSignal(AbortSignal.timeout(15000))
+        if (error) throw Error(error.message)
+        return data
+      },
+      () => window.localStorage,
+    )
     const auth = reactive({ user: null as User | null, ready: false, busy: false, error: '' })
     try {
       clearLegacyStorage(window.localStorage)
     } catch {
       /* Restricted storage is optional. */
     }
-    let catalogRequest: Promise<void> | null = null
-    async function loadCatalog() {
-      if (catalogRequest) return catalogRequest
-      catalogRequest = (async () => {
-        catalogLoading.value = true
-        catalogError.value = ''
-        try {
-          const { data, error } = await db
-            .rpc('get_catalog')
-            .abortSignal(AbortSignal.timeout(15000))
-          if (error) throw Error(error.message)
-          catalog.value = parseCatalog(data)
-        } catch (error) {
-          catalogError.value = `目录读取失败：${error instanceof Error ? error.message : String(error)}`
-        } finally {
-          catalogLoading.value = false
-          catalogRequest = null
-        }
-      })()
-      return catalogRequest
-    }
     const gateway = markRaw({
       async load() {
-        if (!catalog.value) await loadCatalog()
+        // A cached catalog can render immediately, but cloud progress may reference new IDs.
+        if (!catalog.value || catalogLoading.value) await loadCatalog()
         if (!catalog.value) throw Error(catalogError.value)
         const { data, error } = await db.rpc('get_my_state').abortSignal(AbortSignal.timeout(15000))
         if (error) throw Error(error.message)
@@ -67,6 +52,21 @@ export default defineNuxtPlugin({
       },
     })
     const player = reactive(new PlayerSession(gateway))
+    watch(
+      catalog,
+      (next) => {
+        if (!next || !player.userId) return
+        if (player.state) {
+          try {
+            parsePlayerState(player.state, next)
+          } catch {
+            player.state = null
+          }
+        }
+        if (!player.state && !player.loading) void player.refresh()
+      },
+      { flush: 'sync' },
+    )
     let authEpoch = 0
     let scheduled: ReturnType<typeof setTimeout> | null = null
     function onSession(user: User | null) {
@@ -111,11 +111,16 @@ export default defineNuxtPlugin({
       if (auth.ready && auth.user && document.visibilityState === 'visible') void player.refresh()
     }
     window.addEventListener('focus', focus)
+    const retryCatalog = () => {
+      if (catalogError.value) void loadCatalog()
+    }
+    window.addEventListener('online', retryCatalog)
     document.addEventListener('visibilitychange', focus)
     nuxtApp.vueApp.onUnmount(() => {
       subscription.subscription.unsubscribe()
       if (scheduled) clearTimeout(scheduled)
       window.removeEventListener('focus', focus)
+      window.removeEventListener('online', retryCatalog)
       document.removeEventListener('visibilitychange', focus)
     })
     return {

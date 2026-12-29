@@ -10,6 +10,8 @@ export default defineNuxtConfig({
     '~/assets/main.css',
   ],
   ssr: false,
+  // Discover the worker-only dependency before the first camera activation to avoid a Vite reload.
+  vite: { optimizeDeps: { include: ['onnxruntime-web/wasm'] } },
   modules: ['@nuxtjs/supabase'],
   alias: { cookie: 'cookie-es' },
   nitro: { alias: { cookie: 'cookie-es' } },

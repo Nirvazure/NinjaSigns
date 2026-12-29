@@ -110,3 +110,27 @@ test('catalog load failure has a recovery action', async ({ page, backend }) => 
   await page.getByRole('button', { name: '重新读取目录' }).click()
   await expect(page.getByRole('button', { name: '开启摄像头', exact: true })).toBeVisible()
 })
+
+test('cached practice survives an outage and reconciles a removed selection on retry', async ({
+  page,
+  backend,
+}) => {
+  await page.goto('/')
+  await expect(page.locator('.jutsu-option.selected')).toBeVisible()
+  await page.evaluate(() => {
+    const key = 'naruto-spiritism.catalog.v1'
+    const cached = JSON.parse(localStorage.getItem(key)!)
+    cached.jutsus.push({ ...cached.jutsus[0], id: 'retired' })
+    localStorage.setItem(key, JSON.stringify(cached))
+  })
+  backend.failCatalog = 20
+  await page.goto('/?jutsu=retired')
+  await expect(page.locator('.jutsu-option.selected')).toHaveAttribute('data-jutsu', 'retired')
+  await expect(page.locator('.cloud-status')).toContainText('正在使用上次保存的目录')
+  await expect(page.getByRole('button', { name: '开启摄像头', exact: true })).toBeEnabled()
+  backend.failCatalog = 0
+  await page.getByRole('button', { name: '重新读取目录' }).click()
+  await expect(page.locator('.jutsu-option.selected')).toHaveAttribute('data-jutsu', 'summoning')
+  await expect(page.locator('[data-jutsu="retired"]')).toHaveCount(0)
+  await expect(page.locator('.cloud-status')).not.toContainText('目录更新失败')
+})
